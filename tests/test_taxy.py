@@ -181,11 +181,70 @@ class PendingTest(Base):
         self.assertEqual(pending.items(), [])
         self.assertEqual(self.paths().count('/api/device/recording'), 1)
 
+    def waiting(self, *names):
+        pending = taxy.Pending(URL, self.root / 'state')
+        for i, name in enumerate(names):
+            pending.add(name, f'sha-{i}', '2026-12-03')
+        return pending
+
+    def test_one_failing_file_does_not_end_the_run(self):
+        other = self.root / 'other.wav'
+        shutil.copy(self.file, other)
+        pending = self.waiting(self.file, other)
+        real_send, logs = self.client.send, []
+        for error in (OSError('/secret/path'), taxy.CRMError('x')):
+            with self.subTest(error=type(error).__name__):
+                def send(path, error=error):
+                    if Path(path).name == 'call.wav':
+                        raise error
+                    return real_send(path)
+                self.client.send = send
+                self.assertEqual(pending.run(self.client, log=logs.append), 1 if isinstance(error, OSError) else 0)
+                # The failing file stays for the next run; the other one went.
+                self.assertEqual([Path(x['path']).name for x in pending.items()], ['call.wav'])
+        self.assertTrue(logs and all(line.startswith('taxy: call.wav: ') for line in logs))
+        self.assertNotIn('/secret/path', '\n'.join(logs))
+
+    def test_unsendable_items_leave_the_list_once_and_unmounted_ones_wait(self):
+        flac = self.root / 'note.flac'
+        flac.write_bytes(b'synthetic')
+        gone = self.root / 'gone.wav'  # its folder is here, the file is not
+        unmounted = self.root / 'Volumes' / 'home' / 'rec.wav'  # its share is not mounted now
+        pending = self.waiting(flac, gone, unmounted)
+        logs = []
+        for _ in range(2):
+            self.assertEqual(pending.run(self.client, log=logs.append), 0)
+        self.assertEqual([Path(x['path']).name for x in pending.items()], ['rec.wav'])
+        self.assertEqual(sorted(line.split(':')[1].strip() for line in logs), ['gone.wav', 'note.flac'])
+        self.assertEqual(self.server.calls, [])
+
+    def test_a_dropped_entry_never_hides_a_newer_path(self):
+        pending = self.waiting(self.root / 'spool' / 'gone.wav')
+        (self.root / 'spool').mkdir()
+        stale, = pending.items()
+        pending.add(self.file, 'sha-0', '2026-12-03', previous=stale['path'])  # moved to import.dest
+        pending.drop(stale, '파일이 없음', log=lambda _: None)
+        item, = pending.items()
+        self.assertEqual(item['path'], str(self.file.resolve()))
+
+    def test_typed_send_and_run_use_one_lock(self):
+        pending = taxy.Pending(URL, self.root / 'state')
+        pending.add(self.file, taxy.sha256_of(self.file), '2026-12-03')
+        real_send, seen = self.client.send, []
+        def send(path):
+            # While a typed send uploads, a run (another process) must find the lock taken.
+            seen.append(taxy.Pending(URL, self.root / 'state').run(self.client))
+            return real_send(path)
+        self.client.send = send
+        result = pending.send(self.client, self.file)
+        self.assertEqual((seen, result['thread'], pending.items()), ([0], THREAD, []))
+        self.assertEqual(self.paths().count('/api/device/recording'), 1)
+
     def test_urls_have_no_default_and_no_remote_plain_http(self):
-        for url in ('', 'http://taxy.cc', 'https://u:p@taxy.cc', 'https://taxy.cc/x', 'https://taxy.cc?k=1'):
+        for url in ('', 'http://taxy.example', 'https://u:p@taxy.example', 'https://taxy.example/x', 'https://taxy.example?k=1'):
             with self.subTest(url=url), self.assertRaises(taxy.TaxyError):
                 taxy.server_url(url)
-        self.assertEqual(taxy.server_url('https://taxy.cc/'), 'https://taxy.cc')
+        self.assertEqual(taxy.server_url('https://taxy.example/'), 'https://taxy.example')
 
 
 @unittest.skipIf(shutil.which('zsh') is None, 'needs zsh (the Mac/Linux command)')
