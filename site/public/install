@@ -61,6 +61,10 @@ if [ "$mode" = cli ]; then
     fetch "$BASE/velcro-crm" "$tmp/velcro-crm" "$(field crm_sha256)"
     fetch "$BASE/velcro_crm.py" "$tmp/velcro_crm.py" "$(field crm_module_sha256)"
   fi
+  if [ -n "$(field taxy_sha256)" ]; then
+    fetch "$BASE/velcro-taxy" "$tmp/velcro-taxy" "$(field taxy_sha256)"
+    fetch "$BASE/velcro_taxy.py" "$tmp/velcro_taxy.py" "$(field taxy_module_sha256)"
+  fi
   # Copies itself to ~/.local/bin/velcro and starts its LaunchAgents.
   /bin/zsh "$tmp/velcro" install
   # velcro-sha reads copies back with the cache off, so verifying a copy on a share reaches the server.

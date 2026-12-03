@@ -25,11 +25,14 @@ cp $root/velcro-transcribe $pub/velcro-transcribe
 cp $root/velcro-recordings $pub/velcro-recordings
 cp $root/velcro-crm $pub/velcro-crm
 cp $root/velcro_crm.py $pub/velcro_crm.py
+cp $root/velcro-taxy $pub/velcro-taxy
+cp $root/velcro_taxy.py $pub/velcro_taxy.py
 # What the installer reads to know what to fetch and which checksums to expect.
 print -l "version=$version" "zip=${zip:t}" "zip_sha256=$(sha $zip)" "cli_sha256=$(sha $root/velcro)" \
   "sha_tool_sha256=$(sha $pub/velcro-sha)" "transcribe_sha256=$(sha $root/velcro-transcribe)" \
   "recordings_sha256=$(sha $root/velcro-recordings)" \
-  "crm_sha256=$(sha $root/velcro-crm)" "crm_module_sha256=$(sha $root/velcro_crm.py)" >$pub/latest
+  "crm_sha256=$(sha $root/velcro-crm)" "crm_module_sha256=$(sha $root/velcro_crm.py)" \
+  "taxy_sha256=$(sha $root/velcro-taxy)" "taxy_module_sha256=$(sha $root/velcro_taxy.py)" >$pub/latest
 print "/download /${zip:t} 302" >$pub/_redirects
 # The version search engines see in the page's structured data.
 sed -i '' -E "s/\"softwareVersion\": *\"[^\"]*\"/\"softwareVersion\": \"$version\"/" $pub/index.html
