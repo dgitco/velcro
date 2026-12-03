@@ -44,6 +44,11 @@ targets:
         buildPhase: resources
       - path: ../velcro_crm.py
         buildPhase: resources
+      # Sends imported recordings to a taxy board when taxy.url is set.
+      - path: ../velcro-taxy
+        buildPhase: resources
+      - path: ../velcro_taxy.py
+        buildPhase: resources
     dependencies:
       # Reads files with the cache off to verify copies on network shares; lands in Contents/MacOS.
       - target: velcro-sha
