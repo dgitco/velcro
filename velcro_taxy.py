@@ -6,6 +6,7 @@ Neither HTTP response bodies nor transport exceptions are displayed (they can co
 """
 import argparse
 import base64
+import contextlib
 import datetime
 import fcntl
 import hashlib
@@ -22,7 +23,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-from velcro_crm import NoRedirect, private_append, records, state_dir, configured_setting
+from velcro_crm import CRMError, NoRedirect, private_append, records, state_dir, configured_setting
 
 MAX_BYTES = 500 * 1024 * 1024
 MIME = {'wav': 'audio/wav', 'm4a': 'audio/mp4', 'mp3': 'audio/mpeg'}
@@ -49,7 +50,7 @@ def server_url(value):
     # HTTP only for local test servers. The device token never crosses a redirect.
     if any(ord(c) <= 32 for c in value or '') or (p.scheme != 'https' and not (p.scheme == 'http' and p.hostname in ('127.0.0.1', 'localhost', '::1'))) \
             or not p.hostname or p.username or p.password or p.path not in ('', '/') or p.query or p.fragment:
-        raise TaxyError('taxy.url 에 taxy 서버 주소를 넣으세요 (예: https://taxy.cc).')
+        raise TaxyError('taxy.url 에 taxy 서버 주소(https://…)를 넣으세요.')
     return value.rstrip('/')
 
 
@@ -306,12 +307,44 @@ def now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 
+@contextlib.contextmanager
+def flocked(path, wait=None):
+    """Yield True while holding the lock file; False at once if busy and wait is None,
+    otherwise call wait() (to say so) and block until it is free."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(path, 'w') as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            got = True
+        except OSError:
+            got = False
+        if not got and wait is not None:
+            wait()
+            fcntl.flock(f, fcntl.LOCK_EX)
+            got = True
+        yield got
+
+
+def leave_import_group():
+    """Without the app, launchd starts the import and, when it ends, kills its whole process group
+    (the background `velcro taxy run` included). A new session takes this run out of that group.
+    Skipped when typed in a terminal (stdin is a tty) so Ctrl-C still stops it; a process that already
+    leads its group cannot start a session and is left as it is. No setsid (Windows): nothing to do."""
+    if hasattr(os, 'setsid') and not os.isatty(0):
+        try:
+            os.setsid()
+        except OSError:
+            pass
+
+
 class Pending:
     """Local waiting list filled by import. Adding never opens a network connection."""
     def __init__(self, url, state=None):
         self.url = server_url(url)
         self.state = Path(state or state_dir())
         self.path = self.state / 'taxy-pending.jsonl'
+        self.send_lock = self.state / 'taxy-run.lock'  # one sender per Mac: `run` and a typed `send`
+        self.list_lock = self.state / 'taxy-pending.lock'  # short: one change to the list at a time
 
     def _entries(self):
         latest = {}
@@ -322,11 +355,12 @@ class Pending:
 
     def add(self, filename, sha, at, previous=None):
         filename = str(Path(filename).resolve())
-        item = self._entries().get(sha)
-        if item is None:
-            private_append(self.path, {'url': self.url, 'path': filename, 'sha256': sha, 'at': at, 'status': 'pending'})
-        elif item.get('status') == 'pending' and item.get('path') != filename:
-            private_append(self.path, dict(item, path=filename))  # moved from the import spool to import.dest
+        with flocked(self.list_lock, wait=lambda: None):
+            item = self._entries().get(sha)
+            if item is None:
+                private_append(self.path, {'url': self.url, 'path': filename, 'sha256': sha, 'at': at, 'status': 'pending'})
+            elif item.get('status') == 'pending' and item.get('path') != filename:
+                private_append(self.path, dict(item, path=filename))  # moved from the import spool to import.dest
 
     def items(self):
         return [x for x in self._entries().values() if x.get('status') == 'pending']
@@ -334,27 +368,59 @@ class Pending:
     def finish(self, item):
         private_append(self.path, dict(item, status='sent'))
 
+    def drop(self, item, why, log):
+        """Take a recording that can never be sent off the list, saying so once."""
+        with flocked(self.list_lock, wait=lambda: None):
+            if self._entries().get(item['sha256']) != item:
+                return  # moved (new path) or changed meanwhile: keep the newer entry
+            private_append(self.path, dict(item, status='dropped', reason=why))
+        log(f'taxy: {Path(item["path"]).name}: {why} — 대기 목록에서 뺐습니다')
+
+    def sendable(self, item, log):
+        """True to send now; False to skip (dropped, or its folder is not attached right now)."""
+        path = Path(item['path'])
+        if path.suffix.lower().lstrip('.') not in MIME:
+            self.drop(item, '보낼 수 없는 형식', log)
+            return False
+        if path.is_file():
+            return True
+        if path.parent.is_dir():  # the folder is there but the file is gone
+            self.drop(item, '파일이 없음', log)
+        # else: a share or drive that is not mounted now; keep it for a later run
+        return False
+
+    def send(self, client, filename, waiting=None):
+        """A typed `velcro taxy send`: waits for a running `run` so the two never upload at once."""
+        with flocked(self.send_lock, wait=waiting or (lambda: None)):
+            result = client.send(filename)
+            for item in self.items():
+                if item['sha256'] == result['sha256']:
+                    self.finish(item)
+            return result
+
     def run(self, client, log=print):
-        """Send every waiting recording; one run at a time per Mac."""
-        self.state.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with open(self.state / 'taxy-run.lock', 'w') as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                return 0  # another run is sending; it reads the list again before it ends
+        """Send every waiting recording; one run at a time per Mac. A failure stays with its file."""
+        with flocked(self.send_lock) as got:
+            if not got:
+                return 0  # another run or send is going; a run reads the list again before it ends
             sent = 0
             while True:
-                todo = [x for x in self.items() if Path(x['path']).is_file()]
+                todo = [x for x in self.items() if self.sendable(x, log)]
                 if not todo:
                     return sent
                 progress = False
                 for item in todo:
+                    name = Path(item['path']).name
                     try:
                         client.send(item['path'])
+                        self.finish(item)
                     except TaxyError as e:
-                        log(f'taxy: {Path(item["path"]).name}: {e}')
+                        log(f'taxy: {name}: {e}')
                         continue
-                    self.finish(item)
+                    except (OSError, CRMError):
+                        # Not interpolated: OS errors can carry paths or more. Kept for the next run.
+                        log(f'taxy: {name}: 파일을 읽거나 기록하지 못했습니다. 다음에 다시 보냅니다.')
+                        continue
                     sent += 1
                     progress = True
                 if not progress:
@@ -385,6 +451,7 @@ def main(argv=None):
         elif args.command == 'pending':
             print(json.dumps(Pending(url).items(), ensure_ascii=False))
         elif args.command == 'run':
+            leave_import_group()
             n = Pending(url).run(Client(url), log=lambda line: print(line, file=sys.stderr))
             print(f'taxy 로 보낸 녹음 {n}개')
         else:
@@ -394,10 +461,7 @@ def main(argv=None):
             elif args.command == 'disconnect':
                 print(client.disconnect())
             elif args.command == 'send':
-                result = client.send(args.file)
-                for item in Pending(url).items():
-                    if item['sha256'] == result['sha256']:
-                        Pending(url).finish(item)
+                result = Pending(url).send(client, args.file, waiting=lambda: print('다른 보내기가 끝나기를 기다립니다…', file=sys.stderr))
                 print('이미 보낸 녹음입니다.' if result['already'] else 'taxy 로 보냄 — 스레드 ' + result['thread'])
         return 0
     except TaxyError as e:

@@ -1388,7 +1388,7 @@ velcro $VERSION — keep network shares stuck to your Mac
 settings ($SETTINGS):
   crm.url       CRM server origin, no default (e.g. https://api.example.com)
   crm.approve   CRM approval page, no default (e.g. https://auth.example.com/device/)
-  taxy.url      taxy server, no default (e.g. https://taxy.cc): imported recordings go there too
+  taxy.url      taxy server, no default (e.g. https://taxy.example.com): imported recordings go there too
   import.dest   folder for recordings: ~/Recordings, /Volumes/home/recordings, iCloud Drive ...
   import.ext    file types, default "${DEFAULTS[import.ext]}"
   import.folder only this folder on the recorder, e.g. RECORD (default: the whole drive)
