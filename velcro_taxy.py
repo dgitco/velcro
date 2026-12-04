@@ -125,7 +125,8 @@ class Client:
         self.opener = urllib.request.build_opener(NoRedirect())
 
     def request(self, method, path, data=None, auth=True):
-        h = {}
+        # taxy.cc's edge refuses urllib's default User-Agent (Cloudflare error 1010).
+        h = {'User-Agent': 'velcro-taxy'}
         if auth:
             token = self.store.get()
             if not token:

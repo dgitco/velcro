@@ -145,6 +145,22 @@ class SendTest(Base):
             client.request('POST', '/api/device/recording', {})
         self.assertEqual(e.exception.status, 401)
 
+    def test_requests_name_velcro_not_urllib(self):
+        # taxy.cc's edge answers urllib's default User-Agent with 403 (Cloudflare 1010).
+        client = taxy.Client(URL, FakeStore(), self.root / 'state')
+        seen = []
+        class Reply(io.BytesIO):
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        def open_(req, timeout=None):
+            seen.append(req)
+            return Reply(b'{}')
+        client.opener = mock.Mock(open=open_)
+        client.request('GET', '/api/device/me')
+        client.request('POST', '/api/device/code', {'name': 'x'}, auth=False)
+        self.assertEqual([r.get_header('User-agent') for r in seen], ['velcro-taxy', 'velcro-taxy'])
+
 
 class ConnectTest(Base):
     def test_connect_waits_for_approval_stores_token_and_never_prints_it(self):
