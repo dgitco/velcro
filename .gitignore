@@ -13,5 +13,3 @@ __pycache__/
 *.p12
 site/public/velcro-crm
 site/public/velcro_crm.py
-site/public/velcro-taxy
-site/public/velcro_taxy.py
