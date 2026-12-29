@@ -91,10 +91,12 @@ final class Importer: ObservableObject {
     }
 
     /// `auto` follows the "import as soon as it's plugged in" setting; Import Now doesn't.
-    func run(auto: Bool = true, files: [String] = []) {
+    /// `then` hears whether the import accepted `files`.
+    func run(auto: Bool = true, files: [String] = [], then: ((Bool) -> Void)? = nil) {
         if running {
             if !files.isEmpty {
                 Notifier.post("An import is already running. Try uploading these recordings again when it finishes.")
+                then?(false)
                 return
             }
             again = true
@@ -109,10 +111,13 @@ final class Importer: ObservableObject {
             var selected = files
             repeat {
                 again = false
-                let args = selected.isEmpty
-                    ? (auto ? ["import", "--auto"] : ["import"])
-                    : ["import", "--files"] + selected
-                Notifier.handle(await CLI.run(args))
+                if selected.isEmpty {
+                    Notifier.handle(await CLI.run(auto ? ["import", "--auto"] : ["import"]))
+                } else {
+                    let result = await CLI.execute(["import", "--files"] + selected)
+                    Notifier.handle(result.output)
+                    then?(result.status == 0)
+                }
                 // A mount during an upload asks for an automatic pass, not another upload.
                 selected = []
             } while again
