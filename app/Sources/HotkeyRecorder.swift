@@ -53,6 +53,7 @@ final class HotkeyRecorder: ObservableObject {
     private var recorder: AVAudioRecorder?
     private var ticker: Timer?
     private var current = ""
+    private var startedAt = Date()
     private var settled = false
     private var uploading = false
     private var registered = "\u{0}"
@@ -140,6 +141,7 @@ final class HotkeyRecorder: ObservableObject {
         }
         recorder = r
         current = url.path
+        startedAt = Date()
         elapsed = 0
         recording = true
         let timer = Timer(timeInterval: 1, repeats: true) { _ in
@@ -154,8 +156,10 @@ final class HotkeyRecorder: ObservableObject {
     }
 
     func stop() {
-        guard let length = finishFile() else { return }
-        guard length >= 1 else {  // a double tap isn't a recording
+        guard recording else { return }
+        finishFile()
+        // A double tap isn't a recording. Not the recorder's own time: that reads 0 if it stopped by itself (a full disk).
+        guard Date().timeIntervalSince(startedAt) >= 1 else {
             try? FileManager.default.removeItem(atPath: current)
             return
         }
@@ -164,16 +168,13 @@ final class HotkeyRecorder: ObservableObject {
 
     /// Closes the file so it can be played; an m4a left open is unreadable. On quit this is all there is
     /// time for, and the next launch uploads it.
-    @discardableResult
-    func finishFile() -> TimeInterval? {
-        guard let recorder else { return nil }
+    func finishFile() {
+        guard let recorder else { return }
         ticker?.invalidate()
         ticker = nil
-        let length = recorder.currentTime  // 0 once stopped
         recorder.stop()
         self.recorder = nil
         recording = false
-        return length
     }
 
     /// An import already running (a recorder just plugged in) finishes first; the files stay put meanwhile.
