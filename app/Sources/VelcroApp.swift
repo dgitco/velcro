@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         Engine.shared.start()
         Clipboard.shared.start()
         Mic.shared.start()
+        HotkeyRecorder.shared.start()
         ClipSender.shared.start()
         Task {
             await Store.shared.loadEnv()
@@ -34,6 +35,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             Importer.shared.start()
             await Setup.firstLaunch()
         }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        HotkeyRecorder.shared.finishFile()
     }
 
     /// Show velcro's notifications even while its Settings window is in front.
@@ -48,15 +53,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 struct MenuBarLabel: View {
     @ObservedObject private var store = Store.shared
     @ObservedObject private var importer = Importer.shared
+    @ObservedObject private var recorder = HotkeyRecorder.shared
+
+    private static let recordingDot: NSImage? = {
+        let image = NSImage(systemSymbolName: "record.circle.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(paletteColors: [.white, .systemRed]))
+        image?.isTemplate = false
+        return image
+    }()
 
     var body: some View {
         HStack(spacing: 4) {
-            Image("Menubar" + store.icon.rawValue.capitalized)
-            if let progress = importer.progress {
-                Text(progress.percent).monospacedDigit()
+            // The menu bar draws one image and drops SwiftUI colors, so the red dot replaces the icon.
+            if recorder.recording, let dot = Self.recordingDot {
+                Image(nsImage: dot)
+                Text(recorder.elapsedText).monospacedDigit()
+            } else {
+                Image("Menubar" + store.icon.rawValue.capitalized)
+                if let progress = importer.progress {
+                    Text(progress.percent).monospacedDigit()
+                }
             }
         }
-        .accessibilityLabel("velcro, \(importer.progress?.summary ?? store.summary)")
+        .accessibilityLabel(recorder.recording ? "velcro, recording \(recorder.elapsedText)" : "velcro, \(importer.progress?.summary ?? store.summary)")
     }
 }
 
@@ -130,6 +149,7 @@ struct MenuContent: View {
 /// Both automatic recorder imports and manual uploads use the recording import folder.
 struct ImportMenu: View {
     @ObservedObject private var importer = Importer.shared
+    @ObservedObject private var recorder = HotkeyRecorder.shared
     @ObservedObject private var store = Store.shared
 
     var body: some View {
@@ -149,6 +169,7 @@ struct ImportMenu: View {
             }
             Button("Upload Recordings…") { importer.chooseRecordings() }
                 .disabled(importer.running)
+            Button(recorder.recording ? "Stop Recording and Upload (\(recorder.hotkeyText))" : "Start Recording (\(recorder.hotkeyText))") { recorder.toggle() }
             if !importer.candidates.isEmpty {
                 Menu("Register Recorder") {
                     ForEach(importer.candidates) { volume in

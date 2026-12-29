@@ -96,6 +96,7 @@ velcro import --files meeting.m4a interview.wav    # manually upload files; keep
 - Every import is appended to `.velcro-import.jsonl` in the folder, one JSON object per file: `file`, `size`, `sha256`, `imported_at`, `device`, `device_uuid`, `original`, `duration_s`. A server can watch it for new recordings and check the hash before using one.
 - In the menu: progress next to the icon, **Import Now**, and **Register Recorder** for a drive that's plugged in. Settings has the folder, file types, and switches for importing on plug-in and deleting after verifying.
 - **Upload Recordings…** in the menu or Settings lets you select recordings from any folder, without a registered recorder. It uses the same import folder, verification, offline queue and manifest as automatic recorder imports. Selected originals are always kept, even with `import.delete` on; no drive is ejected. `velcro import --files <file ...>` does the same from the command line.
+- **Record with a shortcut:** press ⌃⌥R (`velcro set record.hotkey <keys>` to change it) to start recording from the Mac's microphone, and again to stop. The recording goes to the import folder like a recorder's files; while it records, the menu bar icon turns into a red dot with the time. The first time, macOS asks to let velcro use the microphone; after you allow it, press the shortcut again to start. If an import fails or velcro quits, the recording stays on the Mac and goes up the next time velcro opens or you record.
 
 ## Send to an inbox
 
