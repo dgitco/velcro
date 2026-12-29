@@ -115,8 +115,10 @@ final class HotkeyRecorder: ObservableObject {
         case .authorized: record()
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .audio) { ok in
+                // Don't start here: the prompt can be answered days later, by someone who never pressed the shortcut.
                 Task { @MainActor in
-                    if ok { HotkeyRecorder.shared.record() } else { Notifier.post("velcro can't use the microphone. Allow it in System Settings → Privacy & Security → Microphone.") }
+                    Notifier.post(ok ? "Microphone allowed. Press \(HotkeyRecorder.shared.hotkeyText) again to start recording."
+                                     : "velcro can't use the microphone. Allow it in System Settings → Privacy & Security → Microphone.")
                 }
             }
         default:
