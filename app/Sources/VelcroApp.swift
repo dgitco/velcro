@@ -55,14 +55,24 @@ struct MenuBarLabel: View {
     @ObservedObject private var importer = Importer.shared
     @ObservedObject private var recorder = HotkeyRecorder.shared
 
+    private static let recordingDot: NSImage? = {
+        let image = NSImage(systemSymbolName: "record.circle.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(paletteColors: [.white, .systemRed]))
+        image?.isTemplate = false
+        return image
+    }()
+
     var body: some View {
         HStack(spacing: 4) {
-            Image("Menubar" + store.icon.rawValue.capitalized)
-            if recorder.recording {
-                Image(systemName: "record.circle.fill").foregroundStyle(.red)
+            // The menu bar draws one image and drops SwiftUI colors, so the red dot replaces the icon.
+            if recorder.recording, let dot = Self.recordingDot {
+                Image(nsImage: dot)
                 Text(recorder.elapsedText).monospacedDigit()
-            } else if let progress = importer.progress {
-                Text(progress.percent).monospacedDigit()
+            } else {
+                Image("Menubar" + store.icon.rawValue.capitalized)
+                if let progress = importer.progress {
+                    Text(progress.percent).monospacedDigit()
+                }
             }
         }
         .accessibilityLabel(recorder.recording ? "velcro, recording \(recorder.elapsedText)" : "velcro, \(importer.progress?.summary ?? store.summary)")
