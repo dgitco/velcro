@@ -37,6 +37,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        HotkeyRecorder.shared.finishFile()
+    }
+
     /// Show velcro's notifications even while its Settings window is in front.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             willPresent notification: UNNotification) async

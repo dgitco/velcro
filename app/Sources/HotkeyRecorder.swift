@@ -53,7 +53,8 @@ final class HotkeyRecorder: ObservableObject {
     private var recorder: AVAudioRecorder?
     private var ticker: Timer?
     private var current = ""
-    private var pruned = false
+    private var settled = false
+    private var uploading = false
     private var registered = "\u{0}"
     private var subscription: AnyCancellable?
     private let store = Store.shared
@@ -62,15 +63,12 @@ final class HotkeyRecorder: ObservableObject {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("velcro/hotkey", isDirectory: true)
     }
+    /// Recordings stay here until an import accepts them, so a failed one is tried again.
+    static var pending: URL { folder.appendingPathComponent("pending", isDirectory: true) }
 
     func start() {
         installHandler()
-        // `notifyutil -p io.github.dgitco.velcro.record` does what the shortcut does: for a terminal,
-        // a Shortcuts action, or a check on a Mac where nobody is at the keyboard.
-        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), nil, { _, _, _, _, _ in
-            Task { @MainActor in HotkeyRecorder.shared.toggle() }
-        }, "io.github.dgitco.velcro.record" as CFString, nil, .deliverImmediately)
-        subscription = store.$settings.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.register(); self?.pruneOnce() }
+        subscription = store.$settings.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.register(); self?.settleOnce() }
     }
 
     var hotkeyText: String { store.setting("record.hotkey") }
@@ -127,11 +125,11 @@ final class HotkeyRecorder: ObservableObject {
     }
 
     private func record() {
-        try? FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: Self.pending, withIntermediateDirectories: true)
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyyMMddHHmmss"
-        let url = Self.folder.appendingPathComponent(f.string(from: Date()) + ".m4a")
+        let url = Self.pending.appendingPathComponent(f.string(from: Date()) + ".m4a")
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1,
             AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
@@ -144,52 +142,86 @@ final class HotkeyRecorder: ObservableObject {
         current = url.path
         elapsed = 0
         recording = true
-        ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
-            Task { @MainActor in HotkeyRecorder.shared.elapsed += 1 }
+        let timer = Timer(timeInterval: 1, repeats: true) { _ in
+            Task { @MainActor in HotkeyRecorder.shared.tick() }
         }
+        RunLoop.main.add(timer, forMode: .common)  // keeps counting while a menu or file panel is open
+        ticker = timer
+    }
+
+    private func tick() {
+        if let recorder { elapsed = Int(recorder.currentTime) }
     }
 
     func stop() {
-        guard recording else { return }
-        ticker?.invalidate()
-        ticker = nil
-        recorder?.stop()
-        recorder = nil
-        recording = false
-        let path = current
-        guard elapsed >= 1 else {  // a double tap isn't a recording
-            try? FileManager.default.removeItem(atPath: path)
+        guard let length = finishFile() else { return }
+        guard length >= 1 else {  // a double tap isn't a recording
+            try? FileManager.default.removeItem(atPath: current)
             return
         }
-        upload(path, tries: 0)
+        uploadPending()
     }
 
-    /// An import already running (a recorder just plugged in) finishes first; the file stays put meanwhile.
-    private func upload(_ path: String, tries: Int) {
-        if Importer.shared.running, tries < 120 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { HotkeyRecorder.shared.upload(path, tries: tries + 1) }
+    /// Closes the file so it can be played; an m4a left open is unreadable. On quit this is all there is
+    /// time for, and the next launch uploads it.
+    @discardableResult
+    func finishFile() -> TimeInterval? {
+        guard let recorder else { return nil }
+        ticker?.invalidate()
+        ticker = nil
+        let length = recorder.currentTime  // 0 once stopped
+        recorder.stop()
+        self.recorder = nil
+        recording = false
+        return length
+    }
+
+    /// An import already running (a recorder just plugged in) finishes first; the files stay put meanwhile.
+    private func uploadPending() {
+        guard !uploading else { return }
+        if Importer.shared.running {
+            uploading = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                HotkeyRecorder.shared.uploading = false
+                HotkeyRecorder.shared.uploadPending()
+            }
             return
         }
-        Importer.shared.run(files: [path])
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: Self.pending.path)) ?? []
+        let files = names.filter { $0.hasSuffix(".m4a") }.sorted().map { Self.pending.appendingPathComponent($0) }
+            .filter { !(recording && $0.path == current) }
+        guard !files.isEmpty else { return }
+        Importer.shared.run(files: files.map(\.path)) { imported in
+            guard imported else { return }
+            for file in files {
+                try? FileManager.default.moveItem(at: file, to: Self.folder.appendingPathComponent(file.lastPathComponent))
+            }
+        }
     }
 
     var elapsedText: String { String(format: "%d:%02d", elapsed / 60, elapsed % 60) }
 
-    /// Local copies only wait for the upload. A week later they go, but only the ones the import
-    /// folder's list already shows; anything that never made it up is kept.
-    private func pruneOnce() {
-        guard !pruned, !store.setting("import.dest").isEmpty else { return }
-        pruned = true
+    /// Once the settings are known: upload what an earlier run couldn't, and drop old local copies.
+    private func settleOnce() {
+        guard !settled, !store.setting("import.dest").isEmpty else { return }
+        settled = true
+        uploadPending()
         prune()
     }
 
+    /// Imported copies go after a week, but only the ones the import folder's list already shows.
     private func prune() {
-        let old = Date().addingTimeInterval(-7 * 86400)
+        let limit = Date().addingTimeInterval(-7 * 86400)
+        let old = ((try? FileManager.default.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
+            .filter { url in
+                guard url.pathExtension == "m4a",
+                      let d = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { return false }
+                return d < limit
+            }
+        guard !old.isEmpty else { return }
         let dest = (store.setting("import.dest") as NSString).expandingTildeInPath
         let listed = (try? String(contentsOfFile: dest + "/.velcro-import.jsonl", encoding: .utf8)) ?? ""
-        for url in (try? FileManager.default.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
-            guard let d = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, d < old,
-                  listed.contains("\"original\":\"\(url.lastPathComponent)\"") else { continue }
+        for url in old where listed.contains("\"original\":\"\(url.lastPathComponent)\"") {
             try? FileManager.default.removeItem(at: url)
         }
     }
